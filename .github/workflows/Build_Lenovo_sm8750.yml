@@ -50,6 +50,12 @@ on:
         default: false
         type: boolean
 
+      enable_nomount:
+        description: "启用 NoMount (VFS 路径重定向，内置编译)"
+        required: false
+        default: true
+        type: boolean
+
       enable_kpm:
         description: "启用KPM"
         required: false
@@ -82,6 +88,7 @@ jobs:
       ENABLE_REKERNEL: ${{ github.event.inputs.enable_ReKernel }}
       ENABLE_ADIOS: ${{ github.event.inputs.enable_Adios }}
       ENABLE_DROIDSPACES: ${{ github.event.inputs.enable_droidspaces }}
+      ENABLE_NOMOUNT: ${{ github.event.inputs.enable_nomount }}
       ENABLE_BBG: ${{ github.event.inputs.enable_bbg }}
       ENABLE_KPM: ${{ github.event.inputs.enable_kpm }}
       ENABLE_SUSFS: ${{ github.event.inputs.enable_susfs }}
@@ -508,6 +515,25 @@ jobs:
             fi
           done
           echo "==> ntsync 补丁应用完成"
+
+      - name: 🔧 Set up NoMount (集成 NoMount，内置编译)
+        if: ${{ env.ENABLE_NOMOUNT == 'true' }}
+        working-directory: kernel_workspace/common
+        run: |
+          set -e
+          # 官方脚本：clone 到 ./NoMount，软链 fs/nomount，并改 fs/Kconfig、fs/Makefile
+          curl -LSs "https://raw.githubusercontent.com/maxsteeel/nomount/master/kernel/setup.sh" | sh -s v2.3.1
+
+          # 三道校验，任何一道不过就直接失败（避免编出空壳）
+          test -f fs/nomount/nomount.c || { echo "::error::NoMount source missing"; exit 1; }
+          grep -q 'nomount' fs/Makefile || { echo "::error::fs/Makefile not patched"; exit 1; }
+          grep -q 'fs/nomount/Kconfig' fs/Kconfig || { echo "::error::fs/Kconfig not patched"; exit 1; }
+
+          # 内置编译（=y 而非 =m），这样开机就有，不需要任何模块加载 LKM
+          D=arch/arm64/configs/gki_defconfig
+          grep -q '^CONFIG_NOMOUNT=' "$D" || echo 'CONFIG_NOMOUNT=y' >> "$D"
+          grep -q '^CONFIG_KEYS='    "$D" || echo 'CONFIG_KEYS=y'    >> "$D"
+          echo "[OK] NoMount integrated (built-in)"
 
       - name: 🔧 Set gki_defconfig (设置编译配置)
         run: |
