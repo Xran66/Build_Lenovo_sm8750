@@ -505,25 +505,6 @@ jobs:
           grep -n "ksu_avc_has_perm_compat" "$K/include/util.h" || true
           grep -n "selinux_state, __VA_ARGS__" "$K/include/util.h" "$K/feature/selinux_hide.c" || echo "[OK] no state-passing macros left"
 
-      - name: 🔧 Fix KSU KPM bridge syscall (openat)
-        run: |
-          # KSU 新版用 __arm64_sys_truncate 的 handler 做 KPM 桥接，
-          # 但 kpimg (0.13.0, KP1158) 实际只 hook 了 __arm64_sys_openat。
-          # 两边对不上 -> ksud kpm 全部返回 EOPNOTSUPP (os error 95)。
-          f=kernel_workspace/KernelSU/kernel/extension/kpm/kpm.c
-          if [ ! -f "$f" ]; then
-            echo "::warning::kpm.c not found (KSU layout changed), skip"
-            exit 0
-          fi
-          if grep -q '__arm64_sys_truncate' "$f"; then
-            sed -i 's/__arm64_sys_truncate/__arm64_sys_openat/g' "$f"
-            echo "[OK] KPM bridge -> __arm64_sys_openat"
-          else
-            echo "[INFO] no truncate bridge found (already openat?)"
-          fi
-          echo "--- verify ---"
-          grep -n '__arm64_sys_' "$f" | head -6 || true
-
       - name: 🔧 Set up SUSFS (配置 SUSFS)
         if: ${{ env.ENABLE_SUSFS == 'true' }}
         run: |
@@ -893,8 +874,8 @@ jobs:
             exit 0
           fi
 
-          curl -LSs https://github.com/SukiSU-Ultra/SukiSU_KernelPatch_patch/releases/download/0.13.0/kptools-linux -o kptools-linux && chmod +x kptools-linux || true
-          curl -LSs https://github.com/SukiSU-Ultra/SukiSU_KernelPatch_patch/releases/download/0.13.0/kpimg -o kpimg || true
+          curl -LSs https://github.com/SukiSU-Ultra/SukiSU_KernelPatch_patch/releases/download/0.14.0/kptools-linux -o kptools-linux && chmod +x kptools-linux || true
+          curl -LSs https://github.com/SukiSU-Ultra/SukiSU_KernelPatch_patch/releases/download/0.14.0/kpimg -o kpimg || true
 
           if [ ! -f kptools-linux ] || [ ! -f kpimg ]; then
             echo "::warning::KPM 工具下载失败,跳过 KPM 修补"
@@ -907,6 +888,14 @@ jobs:
             mv oImage Image
           else
             echo "::warning::KPM 修补失败,未生成 oImage"
+          fi
+
+          # 校验：0.14.0 的 kpimg 装的是 supercall 桥接，新版 KSU 只能配它
+          if grep -qa "sukisu_kpm_supercall_install" Image; then
+            echo "[OK] kpimg 0.14.0 supercall bridge present"
+          else
+            echo "::error::Image 里没有 sukisu_kpm_supercall_install，KPM 不会工作"
+            exit 1
           fi
           
           
