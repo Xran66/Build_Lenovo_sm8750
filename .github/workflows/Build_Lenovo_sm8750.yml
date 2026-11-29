@@ -516,6 +516,26 @@ jobs:
           done
           echo "==> ntsync 补丁应用完成"
 
+      - name: 🔧 Fix host tools -Werror (clang18)
+        working-directory: kernel_workspace/common
+        run: |
+          # 内核 6.6 的 tools/lib/bpf 在新 clang 下会报
+          #   assigning to 'char *' from 'const char *' discards qualifiers
+          # 全量重编（ccache 未命中）时会变成 error，直接把构建打断。
+          f=tools/lib/bpf/libbpf.c
+          if [ -f "$f" ]; then
+            sed -i "s/next_path = strchr(s, ':');/next_path = (char *)strchr(s, ':');/" "$f"
+            echo "[OK] patched $f"
+          fi
+          # 双保险：去掉 host tools 的 -Werror（只影响构建机上的工具，不影响内核）
+          for mk in tools/lib/bpf/Makefile tools/bpf/resolve_btfids/Makefile tools/build/Makefile.build; do
+            if [ -f "$mk" ]; then
+              sed -i 's/-Werror\(=\|[[:space:]]\|$\)/-Wno-error\1/g' "$mk"
+              echo "[OK] relaxed $mk"
+            fi
+          done
+          grep -n "next_path = " "$f" | head -2 || true
+
       - name: 🔧 Set up NoMount (集成 NoMount，内置编译)
         if: ${{ env.ENABLE_NOMOUNT == 'true' }}
         working-directory: kernel_workspace/common
