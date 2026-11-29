@@ -462,6 +462,49 @@ jobs:
           echo "KSUVER=$KSU_VERSION" >> $GITHUB_ENV
           echo "ksuver=$KSU_VERSION" >> $GITHUB_OUTPUT
 
+      - name: 🔧 Fix KernelSU selinux compat (6.6 avc_has_perm)
+        run: |
+          K=kernel_workspace/KernelSU/kernel
+          [ -d "$K" ] || { echo "::error::KernelSU source not found"; exit 1; }
+
+          # (1) 给漏了 version.h 的文件补 include：没有它 LINUX_VERSION_CODE 判成 0，
+          #     于是 util.h 走了「带 selinux_state」的旧分支，编译直接报参数过多。
+          for f in feature/selinux_hide.c hook/lsm_hook.c selinux/inode.c include/util.h; do
+            [ -f "$K/$f" ] || continue
+            grep -q 'linux/version.h' "$K/$f" || sed -i '1i #include <linux/version.h>' "$K/$f"
+            echo "[inc] $f"
+          done
+
+          # (2) 6.6 的 avc_has_perm / security_*_transition 都不接受 selinux_state。
+          #     把旧分支的写法统一成 6.6 形式，双保险（不依赖版本判断是否生效）。
+          python3 - "$K" <<'PYEOF'
+          import sys, pathlib
+          K = pathlib.Path(sys.argv[1])
+
+          p = K / 'include' / 'util.h'
+          s = p.read_text()
+          n = s.count('avc_has_perm(&selinux_state, __VA_ARGS__)')
+          s = s.replace('avc_has_perm(&selinux_state, __VA_ARGS__)', 'avc_has_perm(__VA_ARGS__)')
+          p.write_text(s)
+          print('util.h: avc_has_perm fixed x%d' % n)
+
+          p = K / 'feature' / 'selinux_hide.c'
+          s = p.read_text()
+          a = s.count('security_bounded_transition(&selinux_state, __VA_ARGS__)')
+          s = s.replace('security_bounded_transition(&selinux_state, __VA_ARGS__)', 'security_bounded_transition(__VA_ARGS__)')
+          b = s.count('security_validate_transition_fn(&selinux_state, __VA_ARGS__)')
+          s = s.replace('security_validate_transition_fn(&selinux_state, __VA_ARGS__)', 'security_validate_transition_fn(__VA_ARGS__)')
+          c = s.count('(*security_validate_transition_fn)(struct selinux_state *state, u32 oldsid')
+          s = s.replace('(*security_validate_transition_fn)(struct selinux_state *state, u32 oldsid',
+                        '(*security_validate_transition_fn)(u32 oldsid')
+          p.write_text(s)
+          print('selinux_hide.c: bounded=%d validate=%d fntype=%d' % (a, b, c))
+          PYEOF
+
+          echo "--- verify ---"
+          grep -n "ksu_avc_has_perm_compat" "$K/include/util.h" || true
+          grep -n "selinux_state, __VA_ARGS__" "$K/include/util.h" "$K/feature/selinux_hide.c" || echo "[OK] no state-passing macros left"
+
       - name: 🔧 Set up SUSFS (配置 SUSFS)
         if: ${{ env.ENABLE_SUSFS == 'true' }}
         run: |
